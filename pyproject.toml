@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pitchfork"
-version = "0.1.0"
+version = "0.3.0"
 description = "Domain randomization for humanoid robot soccer — a drop-in, simulator-agnostic sim-to-real toolkit."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -33,6 +33,12 @@ dev = [
     "pytest-cov>=4.0",
     "ruff>=0.4",
 ]
+# Simulator extras — install the one(s) you train/eval in. The core library
+# needs none of these; they only enable the matching adapter + its tests.
+mujoco   = ["mujoco>=3.0"]
+genesis  = ["genesis-world>=1.1"]
+isaaclab = ["torch"]   # CPU torch is enough for the fake-view adapter test
+sim      = ["mujoco>=3.0", "torch"]   # everything that runs without a GPU
 
 [project.urls]
 Homepage = "https://github.com/htwk-robots/pitchfork"
@@ -47,6 +53,12 @@ pitchfork = ["py.typed"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--cov=pitchfork --cov-report=term-missing --cov-fail-under=100"
+
+[tool.coverage.run]
+# Adapters are thin, engine-specific bindings exercised by dedicated
+# integration tests that skip when the engine isn't installed; excluding them
+# keeps the 100% gate meaningful for the pure-NumPy core that runs everywhere.
+omit = ["*/adapters/*"]
 
 [tool.ruff]
 line-length = 100

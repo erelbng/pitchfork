@@ -1,31 +1,34 @@
 # GitLab CI for Pitchfork. Mirrors .github/workflows/ci.yml.
-# Pure-NumPy + simulator-agnostic, so the whole pipeline runs on a plain
-# Python image with no GPU / no Genesis / MuJoCo / Isaac Lab.
+#
+# The core library is pure-NumPy, so its jobs run on a plain Python image with
+# no GPU. The MuJoCo + Isaac-Lab(fake) adapters also run on CPU. Genesis is
+# heavier (torch + taichi) and isolated. A real Isaac Lab run needs a GPU and
+# is not part of GitLab CI — run scripts/verify_isaaclab.py on a GPU box.
 
-stages: [lint, test]
-
-default:
-  image: python:3.12-slim
-  cache:
-    key: "$CI_JOB_NAME"
-    paths:
-      - .cache/pip
-  before_script:
-    - python -m pip install --upgrade pip
-    - pip install -e .[dev]
+stages: [lint, test, adapters]
 
 variables:
   PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
 
+default:
+  cache:
+    key: "$CI_JOB_NAME"
+    paths: [.cache/pip]
+  before_script:
+    - python -m pip install --upgrade pip
+
 lint:
   stage: lint
+  image: python:3.12-slim
   script:
+    - pip install -e .[dev]
     - ruff check .
 
-# Run the suite across supported interpreters.
-.test_template: &test_template
+# Core (pure-NumPy) across supported interpreters — enforces 100% coverage.
+.core_template: &core_template
   stage: test
   script:
+    - pip install -e .[dev]
     - pytest --junitxml=report.xml --cov-report=xml
     - python examples/integration_walkthrough.py
   artifacts:
@@ -36,14 +39,23 @@ lint:
         coverage_format: cobertura
         path: coverage.xml
 
-test:py310:
-  <<: *test_template
-  image: python:3.10-slim
+core:py310: { <<: *core_template, image: "python:3.10-slim" }
+core:py311: { <<: *core_template, image: "python:3.11-slim" }
+core:py312: { <<: *core_template, image: "python:3.12-slim" }
 
-test:py311:
-  <<: *test_template
-  image: python:3.11-slim
-
-test:py312:
-  <<: *test_template
+# MuJoCo (real CPU) + Isaac Lab (fake view) adapters.
+adapters:cpu:
+  stage: adapters
   image: python:3.12-slim
+  script:
+    - pip install -e .[dev,sim]
+    - pytest tests/test_adapters.py -k "mujoco or isaaclab" --no-cov
+
+# Genesis adapter on the CPU backend (heavier; allowed to fail until proven).
+adapters:genesis:
+  stage: adapters
+  image: python:3.12-slim
+  allow_failure: true
+  script:
+    - pip install -e .[dev,genesis]
+    - pytest tests/test_adapters.py -k genesis --no-cov

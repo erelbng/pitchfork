@@ -1,0 +1,25 @@
+# Real Isaac Lab smoke test — needs Isaac Sim + an NVIDIA GPU, so it cannot run
+# on GitHub-hosted runners. It targets a SELF-HOSTED runner labelled
+# [self-hosted, gpu, isaac] (e.g. your training box) and only fires on manual
+# dispatch or a nightly schedule, never on every push.
+#
+# Setup once: register the box as a self-hosted runner with those labels, and
+# make sure Isaac Lab + the `isaaclab` python env are activated for the runner.
+# Until a runner with these labels exists, this workflow simply never picks up.
+
+name: Isaac Lab (GPU)
+
+on:
+  workflow_dispatch:        # run on demand from the Actions tab
+  schedule:
+    - cron: "0 3 * * *"     # nightly 03:00 UTC
+
+jobs:
+  isaaclab-gpu:
+    runs-on: [self-hosted, gpu, isaac]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Pitchfork into the Isaac Lab python env
+        run: python -m pip install -e .[dev]
+      - name: Real Isaac Lab adapter smoke test
+        run: python scripts/verify_isaaclab.py

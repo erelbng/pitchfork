@@ -113,16 +113,38 @@ for a fully annotated, runnable sketch (simulator stubbed).
 
 ## Simulator bindings
 
-Pitchfork is the single source of truth for *what* to randomize; you write a
-thin binding that pushes the sampled NumPy arrays into your engine. Reference
-adapters (lazy-import the engine; verify API names against your version):
+Pitchfork is the single source of truth for *what* to randomize; a thin,
+import-safe adapter pushes the sampled NumPy arrays into your engine. The same
+`DomainRandConfig` drives all three — randomize identically across MuJoCo eval
+and Genesis / Isaac Lab training.
 
-- [`examples/apply_mujoco.py`](examples/apply_mujoco.py) — `mjModel` field edits (per-model)
-- [`examples/apply_genesis.py`](examples/apply_genesis.py) — batched scene, `(N,…)` arrays map to envs
-- [`examples/apply_isaaclab.py`](examples/apply_isaaclab.py) — PhysX views, NumPy→torch at the boundary
+```python
+from pitchfork.adapters import mujoco as mjx     # mjModel field edits (per model)
+from pitchfork.adapters import genesis as gx     # batched scene entities, (N,…)→envs
+from pitchfork.adapters import isaaclab as ix     # PhysX views, NumPy→torch boundary
 
-The same `DomainRandConfig` drives all three — randomize identically across
-MuJoCo eval and Genesis/Isaac Lab training.
+mjx.apply_dr(model, dr, ground_geom_id=..., ball_body_id=...)   # MuJoCo
+gx.apply_dr(dr, robot=robot_entity, ball=ball_entity)            # Genesis
+ix.apply_dr(dr, robot_view=art_view, ball_view=rb_view, device=env.device)  # Isaac Lab
+```
+
+Each adapter lazy-imports its engine, so importing one never requires the
+others. They target the versions pinned in the test suite (`mujoco>=3`,
+`genesis-world>=1.1`, Isaac Lab via PhysX views) — see
+[`tests/test_adapters.py`](tests/test_adapters.py) for runnable usage.
+
+**How each is tested**
+
+| Engine | Test | Runs in CI |
+|--------|------|------------|
+| MuJoCo | real model built on CPU, DR applied, stepped, fields asserted | ✅ `adapters-cpu` |
+| Genesis | real headless **CPU** scene, DR applied, stepped | ✅ `adapters-genesis` (isolated) |
+| Isaac Lab | fake PhysX views (mapping math + NumPy→torch), CPU torch | ✅ `adapters-cpu` |
+| Isaac Lab (real) | [`scripts/verify_isaaclab.py`](scripts/verify_isaaclab.py) on a GPU box | ⛔ GPU-only — manual / nightly self-hosted ([workflow](.github/workflows/isaaclab-gpu.yml)) |
+
+Isaac Sim has no CPU path, so a *real* Isaac Lab run can't go on a hosted
+runner; the fake-view test pins the adapter's mapping logic on every push, and
+the GPU smoke test runs on demand on a self-hosted runner.
 
 ## Teacher–student (privileged obs)
 
@@ -177,13 +199,25 @@ your simulator-binding code stay identical whether DR is on or off.
 ## Development
 
 ```bash
-pip install -e .[dev]
-ruff check .        # lint
-pytest              # tests + coverage (95%+)
+pip install -e .[dev]          # core only — pure-NumPy
+ruff check .                   # lint
+pytest                         # core tests, 100% coverage (gate)
+
+# Optional simulator extras enable the matching adapter tests:
+pip install -e .[dev,sim]      # MuJoCo + CPU torch (Isaac fake-view)
+pip install -e .[dev,genesis]  # Genesis CPU backend
+pytest tests/test_adapters.py --no-cov
 ```
 
-CI runs lint + tests on Python 3.10–3.13 via both
-[GitHub Actions](.github/workflows/ci.yml) and [GitLab CI](.gitlab-ci.yml).
+The pure-NumPy core is held at **100% line coverage** (`--cov-fail-under=100`);
+adapters are excluded from that gate (they're engine-specific and tested by the
+integration tests above, which `importorskip` when the engine is absent).
+
+CI runs on Python 3.10–3.13 via both [GitHub Actions](.github/workflows/ci.yml)
+and [GitLab CI](.gitlab-ci.yml): a `core` matrix (engine-free), an `adapters-cpu`
+job (MuJoCo real + Isaac Lab fake), and an isolated `adapters-genesis` job. The
+real Isaac Lab GPU smoke test is a separate gated
+[self-hosted workflow](.github/workflows/isaaclab-gpu.yml).
 
 ## License
 

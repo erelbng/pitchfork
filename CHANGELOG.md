@@ -3,6 +3,27 @@
 All notable changes to Pitchfork are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/); versioning is [SemVer](https://semver.org/).
 
+## [0.3.0]
+
+### Added
+- **Tested simulator adapters** under `pitchfork.adapters` (import-safe, lazy
+  engine imports): `mujoco`, `genesis`, `isaaclab`.
+- Adapter test tiers in `tests/test_adapters.py`: real CPU **MuJoCo** (build →
+  apply → step → assert fields), real headless CPU **Genesis**, and **Isaac Lab**
+  fake-view mapping tests (CPU torch). Engine tests `importorskip` cleanly.
+- Optional install extras: `[mujoco]`, `[genesis]`, `[isaaclab]`, `[sim]`.
+- CI split into a `core` matrix (engine-free, 100% gate), an `adapters-cpu` job
+  (MuJoCo + Isaac fake), and an isolated `adapters-genesis` job — on both GitHub
+  Actions and GitLab CI.
+- Gated, self-hosted **Isaac Lab GPU** workflow + `scripts/verify_isaaclab.py`
+  for the real (GPU-only) Isaac Lab smoke test.
+
+### Changed
+- Replaced the `examples/apply_*.py` reference sketches with the tested
+  `pitchfork.adapters` package.
+- Coverage gate (`--cov-fail-under=100`) now applies to the pure-NumPy core;
+  adapters are excluded (engine-gated, covered by integration tests).
+
 ## [0.2.0]
 
 ### Added

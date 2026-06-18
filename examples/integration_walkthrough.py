@@ -2,8 +2,9 @@
 
 Simulator-agnostic walkthrough — it imports NO physics engine. The simulator
 calls are stubbed (see ``FakeSim``) so you can see exactly where each DR value
-plugs in, and so this file runs in CI. For engine-specific bindings see
-``examples/apply_mujoco.py``, ``apply_genesis.py``, ``apply_isaaclab.py``.
+plugs in, and so this file runs in CI. For engine-specific bindings see the
+``pitchfork.adapters.{mujoco,genesis,isaaclab}`` modules (with runnable usage
+in ``tests/test_adapters.py``).
 
 Run it:  python examples/integration_walkthrough.py
 """
