@@ -360,5 +360,116 @@ def test_autodr_raises_and_lowers():
     assert isinstance(adr.config(), pf.DomainRandConfig)
 
 
+# ── disabled branches ─────────────────────────────────────────────────
+
+
+def test_disabled_branches_return_nominal():
+    r = rng()
+    # ball spawn offset disabled → zeros
+    bcfg = pf.BallDRConfig(enabled=False)
+    b = pf.sample_ball_dr(bcfg, N, r)
+    assert np.all(b.spawn_offset(bcfg, r) == 0)
+    # initial state disabled → zero offsets, identity-ish quat
+    s = pf.sample_initial_state(pf.InitialStateDRConfig(enabled=False), N, 22, r)
+    assert np.all(s.joint_pos_offset == 0)
+    assert np.allclose(np.linalg.norm(s.base_quat, axis=1), 1.0)
+    assert np.allclose(s.base_quat[:, 0], 1.0)  # w=1
+    # sensor bias disabled → zeros
+    bias = pf.sample_sensor_bias(pf.ObsNoiseConfig(enabled=False), N, 22, r)
+    assert np.all(bias.ang_vel == 0) and np.all(bias.dof_pos == 0)
+    # latency disabled → passthrough + zero delays
+    lb = pf.DelayBuffer(pf.LatencyConfig(enabled=False), N, 3, r)
+    assert np.all(lb.delay == 0)
+    x = r.standard_normal((N, 3)).astype(np.float32)
+    assert np.allclose(lb.push(x), x)
+    # timing disabled → nominal dt
+    tj = pf.ControlRateJitter(pf.TimingDRConfig(enabled=False, nominal_dt=0.02), N, r)
+    assert np.allclose(tj.step(), 0.02)
+    # gyro drift disabled (sigma=0) → zeros, early return
+    g = pf.GyroDrift(pf.ObsNoiseConfig(gyro_drift_sigma=0.0), N, r)
+    assert np.all(g.step() == 0)
+
+
+# ── reset() paths (full + per-env mask) ───────────────────────────────
+
+
+def test_reset_methods_clear_state():
+    r = rng()
+    mask = np.zeros(N, bool)
+    mask[: N // 2] = True
+
+    # actuator: reset before any process is a no-op; mask then full reset
+    a = pf.ActuatorModel(pf.ActuatorDRConfig(response_time_range=(0.1, 0.1)),
+                         N, 4, 0.02, r)
+    a.reset()  # _out is None → early return
+    a.process(np.ones((N, 4), np.float32))
+    a.process(np.ones((N, 4), np.float32))
+    a.reset(mask)
+    assert np.all(a._out[mask] == 0.0)
+    a.reset()
+    assert a._out is None
+
+    # obs dropout
+    d = pf.ObsDropout(pf.ObsDropoutConfig(), N, 3, r)
+    d.push(np.ones((N, 3), np.float32))
+    d.reset(mask)
+    d.reset()
+    assert d._last is None
+
+    # latency
+    lb = pf.DelayBuffer(pf.LatencyConfig(delay_steps_range=(1, 2)), N, 3, r)
+    lb.push(np.ones((N, 3), np.float32))
+    lb.reset(mask)
+    lb.reset()
+    assert lb._filled == 0
+
+    # perception
+    p = pf.PerceptionModel(pf.PerceptionDRConfig(), N, 4, r)
+    p.process(np.ones((N, 4, 3), np.float32))
+    p.reset(mask)
+    p.reset()
+    assert np.all(p._occluded == 0)
+
+    # gyro drift
+    g = pf.GyroDrift(pf.ObsNoiseConfig(gyro_drift_sigma=0.05), N, r)
+    g.step()
+    g.reset(mask)
+    assert np.all(g._drift[mask] == 0.0)
+    g.reset()
+    assert np.all(g._drift == 0.0)
+
+
+# ── curriculum edge cases ─────────────────────────────────────────────
+
+
+def test_curriculum_edge_cases():
+    import dataclasses
+
+    @dataclasses.dataclass
+    class Weird:
+        foo_range: tuple = ("a", "b")   # non-numeric range → returned unchanged
+        n_steps: int = 3                # structural-ish → untouched
+        count_max: float = 2.0          # magnitude → scaled
+
+    w = pf.scaled(Weird(), 0.5)
+    assert w.foo_range == ("a", "b")
+    assert w.n_steps == 3
+    assert w.count_max == pytest.approx(1.0)
+
+    # integer ranges round-trip as ints
+    z = pf.scaled(pf.DomainRandConfig(), 0.0)
+    lo, hi = z.latency.obs.delay_steps_range
+    assert isinstance(lo, int) and isinstance(hi, int) and lo == hi
+
+    # non-dataclass input is rejected
+    with pytest.raises(TypeError):
+        pf.scaled(123, 0.5)
+
+    # progress is clamped to [0, 1]
+    cfg = pf.DomainRandConfig()
+    assert pf.scaled(cfg, 5.0).ball.mass_range == cfg.ball.mass_range
+    assert pf.scaled(cfg, -1.0).push.force_max == 0.0
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

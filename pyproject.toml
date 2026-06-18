@@ -46,7 +46,7 @@ pitchfork = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--cov=pitchfork --cov-report=term-missing"
+addopts = "--cov=pitchfork --cov-report=term-missing --cov-fail-under=100"
 
 [tool.ruff]
 line-length = 100
