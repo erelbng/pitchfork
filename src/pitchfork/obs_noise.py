@@ -36,6 +36,11 @@ class ObsNoiseConfig:
     accel_tilt_sigma:   float = 0.01   # root_quat (gravity-tilt) offset
     dof_pos_bias_sigma: float = 0.01   # encoder zero offset (rad)
 
+    # Time-varying gyro drift (random walk on the ang_vel bias). Real gyros
+    # wander *within* an episode; this is on top of the constant bias above.
+    gyro_drift_sigma: float = 0.002    # per-step random-walk increment (rad/s)
+    gyro_drift_clip:  float = 0.1      # |drift| clamp (rad/s)
+
 
 @dataclass
 class SensorBias:
@@ -60,6 +65,38 @@ def sample_sensor_bias(cfg: ObsNoiseConfig, num_envs: int, num_joints: int,
         root_quat=g(cfg.accel_tilt_sigma, (num_envs, 4)),
         dof_pos=g(cfg.dof_pos_bias_sigma, (num_envs, num_joints)),
     )
+
+
+class GyroDrift:
+    """Stateful random walk on the gyro (ang_vel) bias.
+
+    ``step()`` advances the walk and returns the current (N, 3) drift to add
+    to ``ang_vel`` — e.g. fold it into a :class:`SensorBias` each step, or add
+    it to the ang_vel reading before :func:`add_obs_noise`.
+    """
+
+    def __init__(self, cfg: ObsNoiseConfig, num_envs: int,
+                 rng: np.random.Generator):
+        self.cfg = cfg
+        self.N = int(num_envs)
+        self.rng = rng
+        self._drift = np.zeros((self.N, 3), np.float32)
+
+    def reset(self, env_mask: np.ndarray | None = None) -> None:
+        if env_mask is None:
+            self._drift[:] = 0.0
+        else:
+            self._drift[env_mask] = 0.0
+
+    def step(self) -> np.ndarray:
+        if not self.cfg.enabled or self.cfg.gyro_drift_sigma <= 0.0:
+            return self._drift
+        self._drift = self._drift + (
+            self.rng.standard_normal((self.N, 3)) * self.cfg.gyro_drift_sigma
+        ).astype(np.float32)
+        c = self.cfg.gyro_drift_clip
+        np.clip(self._drift, -c, c, out=self._drift)
+        return self._drift.copy()
 
 
 def add_obs_noise(*, root_quat: np.ndarray, lin_vel: np.ndarray,
@@ -97,4 +134,5 @@ def add_obs_noise(*, root_quat: np.ndarray, lin_vel: np.ndarray,
     )
 
 
-__all__ = ["ObsNoiseConfig", "SensorBias", "sample_sensor_bias", "add_obs_noise"]
+__all__ = ["ObsNoiseConfig", "SensorBias", "sample_sensor_bias",
+           "GyroDrift", "add_obs_noise"]

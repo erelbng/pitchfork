@@ -2,8 +2,8 @@
 
 A simulator-agnostic (pure-NumPy) sim-to-real toolkit. Configure once,
 sample per scene build, apply the values through whatever simulator you
-train in (Genesis, MuJoCo, Isaac, …) and the per-step helpers in your env
-loop.
+train in (Genesis, MuJoCo, Isaac, …) and the per-step / per-reset helpers in
+your env loop.
 
 Quick start
 -----------
@@ -22,37 +22,66 @@ Quick start
     pusher = pf.PushScheduler(cfg.push, 1024, control_dt=0.02, rng=rng)
     force, torque = pusher.step()
 
-Domains: robot · ball · terrain · push · latency · obs_noise.
+Domains
+-------
+  build-time  robot · ball · terrain · contact      (sample_dr)
+  per-reset   init_state                             (sample_initial_state)
+  per-step    push · latency · obs_noise · actuator · perception ·
+              obs_dropout · timing                   (stateful processors)
+  meta        curriculum.scaled / curriculum.AutoDR  (ramp / adapt ranges)
 """
 
+from . import curriculum
+from .actuator import ActuatorDRConfig, ActuatorModel
 from .ball import BallDRConfig, BallDRSample, sample_ball_dr
 from .config import DomainRandConfig
+from .contact import ContactDRConfig, ContactDRSample, sample_contact_dr
+from .curriculum import AutoDR, scaled
+from .dropout import ObsDropout, ObsDropoutConfig
+from .init_state import InitialState, InitialStateDRConfig, sample_initial_state
 from .latency import DelayBuffer, LatencyConfig, LatencyDRConfig
-from .obs_noise import (ObsNoiseConfig, SensorBias, add_obs_noise,
-                        sample_sensor_bias)
+from .obs_noise import GyroDrift, ObsNoiseConfig, SensorBias, add_obs_noise, sample_sensor_bias
+from .perception import PerceptionDRConfig, PerceptionModel
 from .push import PushConfig, PushScheduler
 from .robot import RobotDRConfig, RobotDRSample, sample_robot_dr
 from .sample import DRSample, sample_dr
 from .terrain import TerrainDRConfig, TerrainDRSample, sample_terrain_dr
+from .timing import ControlRateJitter, TimingDRConfig
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
+    "curriculum",
     # top-level
     "DomainRandConfig",
     "DRSample",
     "sample_dr",
-    # robot
+    # build-time: robot
     "RobotDRConfig", "RobotDRSample", "sample_robot_dr",
-    # ball
+    # build-time: ball
     "BallDRConfig", "BallDRSample", "sample_ball_dr",
-    # terrain
+    # build-time: terrain
     "TerrainDRConfig", "TerrainDRSample", "sample_terrain_dr",
-    # push perturbations
+    # build-time: contact
+    "ContactDRConfig", "ContactDRSample", "sample_contact_dr",
+    # per-reset: initial state
+    "InitialStateDRConfig", "InitialState", "sample_initial_state",
+    # per-step: push perturbations
     "PushConfig", "PushScheduler",
-    # latency
+    # per-step: latency
     "LatencyConfig", "LatencyDRConfig", "DelayBuffer",
-    # observation noise / bias
-    "ObsNoiseConfig", "SensorBias", "sample_sensor_bias", "add_obs_noise",
+    # per-step: observation noise / bias / drift
+    "ObsNoiseConfig", "SensorBias", "sample_sensor_bias", "GyroDrift",
+    "add_obs_noise",
+    # per-step: actuator dynamics
+    "ActuatorDRConfig", "ActuatorModel",
+    # per-step: perception
+    "PerceptionDRConfig", "PerceptionModel",
+    # per-step: observation dropout
+    "ObsDropoutConfig", "ObsDropout",
+    # per-step: control-rate jitter
+    "TimingDRConfig", "ControlRateJitter",
+    # meta: curriculum / ADR
+    "scaled", "AutoDR",
 ]

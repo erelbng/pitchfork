@@ -1,10 +1,11 @@
-"""Sketch: wiring Pitchfork into a Genesis (or any) vectorized soccer env.
+"""Sketch: wiring Pitchfork into any vectorized soccer env.
 
-This file does NOT import Genesis — it's a runnable, annotated sketch with
-the simulator calls stubbed so you can see exactly where each DR value
-plugs in. Copy the structure into your real env.
+Simulator-agnostic walkthrough — it imports NO physics engine. The simulator
+calls are stubbed (see ``FakeSim``) so you can see exactly where each DR value
+plugs in, and so this file runs in CI. For engine-specific bindings see
+``examples/apply_mujoco.py``, ``apply_genesis.py``, ``apply_isaaclab.py``.
 
-Run it:  python examples/genesis_integration.py
+Run it:  python examples/integration_walkthrough.py
 """
 
 import numpy as np

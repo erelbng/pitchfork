@@ -24,6 +24,8 @@ def test_sample_dr_shapes():
     assert dr.terrain.gravity.shape == (N,)
     assert dr.robot.com_offset.shape == (N, 3)
     assert dr.robot.joint_pos_offset.shape == (N, cfg.robot.num_joints)
+    assert dr.robot.link_mass_scale.shape == (N, cfg.robot.num_links)
+    assert dr.contact.foot_ball_friction.shape == (N,)
 
 
 def test_privileged_obs_dim_matches():
@@ -188,6 +190,174 @@ def test_robot_sample_within_ranges():
     assert np.all(r.kp_scale >= cfg.kp_scale_range[0])
     assert np.all(r.kp_scale <= cfg.kp_scale_range[1])
     assert r.privileged().shape == (N, pf.RobotDRSample.privileged_dim())
+    assert r.payload_mass.shape == (N,)
+    assert r.link_mass_scale.shape == (N, cfg.num_links)
+
+
+# ── contact ───────────────────────────────────────────────────────────
+
+
+def test_contact_within_ranges():
+    cfg = pf.ContactDRConfig()
+    c = pf.sample_contact_dr(cfg, N, rng())
+    assert np.all(c.foot_ball_restitution >= cfg.foot_ball_restitution_range[0])
+    assert np.all(c.foot_ball_restitution <= cfg.foot_ball_restitution_range[1])
+    assert c.privileged().shape == (N, 3)
+
+
+def test_terrain_static_ge_dynamic():
+    t = pf.sample_terrain_dr(pf.TerrainDRConfig(), N, rng())
+    assert np.all(t.ground_static_friction >= t.ground_friction - 1e-5)
+
+
+# ── actuator ──────────────────────────────────────────────────────────
+
+
+def test_actuator_lag_and_passthrough():
+    # τ=0, no backlash → exact passthrough.
+    cfg = pf.ActuatorDRConfig(response_time_range=(0, 0), backlash_range=(0, 0))
+    m = pf.ActuatorModel(cfg, N, num_joints=22, control_dt=0.02, rng=rng())
+    x = rng().standard_normal((N, 22)).astype(np.float32)
+    assert np.allclose(m.process(x), x, atol=1e-5)
+
+
+def test_actuator_lag_smooths_step():
+    cfg = pf.ActuatorDRConfig(response_time_range=(0.1, 0.1), backlash_range=(0, 0))
+    m = pf.ActuatorModel(cfg, 4, num_joints=2, control_dt=0.02, rng=rng())
+    m.process(np.zeros((4, 2), np.float32))           # seed at 0
+    out = m.process(np.ones((4, 2), np.float32))      # step to 1
+    assert np.all(out > 0.0) and np.all(out < 1.0)    # partial move (lagged)
+    assert m.torque_limit.shape == (4, 2)
+
+
+def test_actuator_disabled_passthrough():
+    m = pf.ActuatorModel(pf.ActuatorDRConfig(enabled=False), N, 22, 0.02, rng())
+    x = rng().standard_normal((N, 22)).astype(np.float32)
+    assert np.allclose(m.process(x), x)
+
+
+# ── perception ────────────────────────────────────────────────────────
+
+
+def test_perception_shapes_and_dropout():
+    cfg = pf.PerceptionDRConfig(dropout_prob=0.5)
+    K = 8
+    m = pf.PerceptionModel(cfg, N, num_objects=K, rng=rng())
+    truth = rng().standard_normal((N, K, 3)).astype(np.float32)
+    saw_invisible = False
+    for _ in range(50):
+        pos, vis = m.process(truth)
+        assert pos.shape == (N, K, 3) and vis.shape == (N, K)
+        if not vis.all():
+            saw_invisible = True
+    assert saw_invisible  # dropout actually occludes some objects
+
+
+def test_perception_disabled_is_truth():
+    m = pf.PerceptionModel(pf.PerceptionDRConfig(enabled=False), N, 3, rng())
+    truth = rng().standard_normal((N, 3, 3)).astype(np.float32)
+    pos, vis = m.process(truth)
+    assert np.allclose(pos, truth) and vis.all()
+
+
+# ── obs dropout ───────────────────────────────────────────────────────
+
+
+def test_obs_dropout_holds_then_refreshes():
+    cfg = pf.ObsDropoutConfig(dropout_prob=1.0, max_stale_steps=2)
+    d = pf.ObsDropout(cfg, 4, feature_dim=3, rng=rng())
+    f0 = np.zeros((4, 3), np.float32)
+    d.push(f0)                                   # establishes last
+    f = [np.full((4, 3), i, np.float32) for i in range(1, 5)]
+    o1 = d.push(f[0])
+    o2 = d.push(f[1])                            # both dropped → held f0
+    assert np.allclose(o1, f0) and np.allclose(o2, f0)
+    o3 = d.push(f[2])                            # forced refresh after cap
+    assert np.allclose(o3, f[2])
+
+
+# ── initial state ─────────────────────────────────────────────────────
+
+
+def test_initial_state_quat_normalized():
+    s = pf.sample_initial_state(pf.InitialStateDRConfig(), N, 22, rng())
+    assert s.base_quat.shape == (N, 4)
+    norms = np.linalg.norm(s.base_quat, axis=1)
+    assert np.allclose(norms, 1.0, atol=1e-5)
+    assert s.joint_pos_offset.shape == (N, 22)
+
+
+# ── timing ────────────────────────────────────────────────────────────
+
+
+def test_timing_jitter_band():
+    cfg = pf.TimingDRConfig(nominal_dt=0.02, jitter_frac=0.1)
+    j = pf.ControlRateJitter(cfg, N, rng())
+    dt = j.step()
+    assert dt.shape == (N,)
+    assert np.all(dt >= 0.018 - 1e-6) and np.all(dt <= 0.022 + 1e-6)
+
+
+# ── gyro drift ────────────────────────────────────────────────────────
+
+
+def test_gyro_drift_walks_and_clips():
+    cfg = pf.ObsNoiseConfig(gyro_drift_sigma=0.05, gyro_drift_clip=0.1)
+    g = pf.GyroDrift(cfg, N, rng())
+    last = g.step()
+    moved = False
+    for _ in range(200):
+        d = g.step()
+        if not np.allclose(d, last):
+            moved = True
+        last = d
+        assert np.all(np.abs(d) <= cfg.gyro_drift_clip + 1e-6)
+    assert moved
+
+
+# ── curriculum / ADR ──────────────────────────────────────────────────
+
+
+def test_curriculum_zero_collapses_ranges():
+    cfg = pf.DomainRandConfig()
+    z = pf.scaled(cfg, 0.0)
+    # ranges collapse to midpoint
+    lo, hi = z.ball.mass_range
+    assert lo == pytest.approx(hi)
+    # magnitudes go to zero
+    assert z.push.force_max == 0.0
+    assert z.obs_noise.lin_vel_sigma == 0.0
+    # structural fields untouched
+    assert z.robot.num_joints == cfg.robot.num_joints
+    assert z.timing.nominal_dt == cfg.timing.nominal_dt
+    # original config not mutated
+    assert cfg.push.force_max > 0.0
+
+
+def test_curriculum_one_is_identity():
+    cfg = pf.DomainRandConfig()
+    o = pf.scaled(cfg, 1.0)
+    assert o.ball.mass_range == cfg.ball.mass_range
+    assert o.push.force_max == cfg.push.force_max
+
+
+def test_curriculum_disabled_samples_nominal():
+    z = pf.scaled(pf.DomainRandConfig(), 0.0)
+    dr = pf.sample_dr(z, N, rng())
+    # collapsed ranges → (near-)constant draws
+    assert np.allclose(dr.robot.kp_scale, dr.robot.kp_scale[0])
+
+
+def test_autodr_raises_and_lowers():
+    adr = pf.AutoDR(pf.DomainRandConfig(), raise_threshold=0.7,
+                    lower_threshold=0.4, step=0.1, init_progress=0.5)
+    adr.update(0.9)
+    assert adr.progress == pytest.approx(0.6)
+    adr.update(0.1)
+    assert adr.progress == pytest.approx(0.5)
+    adr.update(0.5)  # in the dead band → hold
+    assert adr.progress == pytest.approx(0.5)
+    assert isinstance(adr.config(), pf.DomainRandConfig)
 
 
 if __name__ == "__main__":

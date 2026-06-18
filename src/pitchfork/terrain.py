@@ -21,7 +21,9 @@ from ._util import uniform
 class TerrainDRConfig:
     enabled: bool = True
 
-    ground_friction_range:    Tuple[float, float] = (0.3, 2.0)
+    ground_friction_range:    Tuple[float, float] = (0.3, 2.0)   # dynamic (sliding) μ
+    # Static μ as a multiplier on the sampled dynamic μ (≥1: stiction ≥ sliding).
+    ground_static_ratio_range: Tuple[float, float] = (1.0, 1.4)
     ground_restitution_range: Tuple[float, float] = (0.0, 0.2)
     # Field tilt about a random horizontal axis (radians). ~0.02 rad ≈ 1.1°.
     slope_range:              Tuple[float, float] = (0.0, 0.02)
@@ -31,8 +33,9 @@ class TerrainDRConfig:
 
 @dataclass
 class TerrainDRSample:
-    ground_friction:    np.ndarray   # (N,)
-    ground_restitution: np.ndarray   # (N,)
+    ground_friction:        np.ndarray   # (N,)  dynamic μ
+    ground_static_friction: np.ndarray   # (N,)  static μ (≥ dynamic)
+    ground_restitution:     np.ndarray   # (N,)
     slope:              np.ndarray   # (N,)  tilt magnitude (rad)
     slope_dir:          np.ndarray   # (N,)  azimuth of tilt axis (rad)
     gravity:            np.ndarray   # (N,)  magnitude (m/s²)
@@ -67,15 +70,20 @@ class TerrainDRSample:
 def sample_terrain_dr(cfg: TerrainDRConfig, num_envs: int,
                       rng: np.random.Generator) -> TerrainDRSample:
     if not cfg.enabled:
+        ones = np.ones(num_envs, np.float32)
         return TerrainDRSample(
-            ground_friction=np.ones(num_envs, np.float32),
+            ground_friction=ones,
+            ground_static_friction=ones,
             ground_restitution=np.zeros(num_envs, np.float32),
             slope=np.zeros(num_envs, np.float32),
             slope_dir=np.zeros(num_envs, np.float32),
             gravity=np.full(num_envs, 9.81, np.float32),
         )
+    dyn = uniform(rng, cfg.ground_friction_range, num_envs)
+    static = dyn * uniform(rng, cfg.ground_static_ratio_range, num_envs)
     return TerrainDRSample(
-        ground_friction=uniform(rng, cfg.ground_friction_range, num_envs),
+        ground_friction=dyn,
+        ground_static_friction=static,
         ground_restitution=uniform(rng, cfg.ground_restitution_range, num_envs),
         slope=uniform(rng, cfg.slope_range, num_envs),
         slope_dir=uniform(rng, (0.0, 2.0 * np.pi), num_envs),

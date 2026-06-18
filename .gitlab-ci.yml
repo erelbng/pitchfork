@@ -1,0 +1,49 @@
+# GitLab CI for Pitchfork. Mirrors .github/workflows/ci.yml.
+# Pure-NumPy + simulator-agnostic, so the whole pipeline runs on a plain
+# Python image with no GPU / no Genesis / MuJoCo / Isaac Lab.
+
+stages: [lint, test]
+
+default:
+  image: python:3.12-slim
+  cache:
+    key: "$CI_JOB_NAME"
+    paths:
+      - .cache/pip
+  before_script:
+    - python -m pip install --upgrade pip
+    - pip install -e .[dev]
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+lint:
+  stage: lint
+  script:
+    - ruff check .
+
+# Run the suite across supported interpreters.
+.test_template: &test_template
+  stage: test
+  script:
+    - pytest --junitxml=report.xml --cov-report=xml
+    - python examples/integration_walkthrough.py
+  artifacts:
+    when: always
+    reports:
+      junit: report.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+
+test:py310:
+  <<: *test_template
+  image: python:3.10-slim
+
+test:py311:
+  <<: *test_template
+  image: python:3.11-slim
+
+test:py312:
+  <<: *test_template
+  image: python:3.12-slim

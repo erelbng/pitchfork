@@ -30,10 +30,13 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",
+    "pytest-cov>=4.0",
+    "ruff>=0.4",
 ]
 
 [project.urls]
 Homepage = "https://github.com/htwk-robots/pitchfork"
+Repository = "https://github.com/htwk-robots/pitchfork"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -43,3 +46,12 @@ pitchfork = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "--cov=pitchfork --cov-report=term-missing"
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E731"]   # assigning short lambdas (mid = lambda r: ...) is fine here

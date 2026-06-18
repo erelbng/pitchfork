@@ -15,19 +15,21 @@ import numpy as np
 
 from .ball import BallDRSample, sample_ball_dr
 from .config import DomainRandConfig
+from .contact import ContactDRSample, sample_contact_dr
 from .robot import RobotDRSample, sample_robot_dr
 from .terrain import TerrainDRSample, sample_terrain_dr
 
 
 @dataclass
 class DRSample:
-    """All per-env DR draws for one scene build."""
+    """All build-time per-env DR draws for one scene build."""
     robot:   RobotDRSample
     ball:    BallDRSample
     terrain: TerrainDRSample
+    contact: ContactDRSample
 
     # Concatenation order of the privileged obs (mirrors cfg.privileged_domains).
-    _privileged_domains: tuple = ("robot", "ball", "terrain")
+    _privileged_domains: tuple = ("robot", "ball", "terrain", "contact")
 
     def as_privileged_obs(self) -> np.ndarray:
         """(N, privileged_dim) float32 — feed to a teacher policy's input.
@@ -46,6 +48,7 @@ class DRSample:
             "robot": RobotDRSample.privileged_dim(),
             "ball": BallDRSample.privileged_dim(),
             "terrain": TerrainDRSample.privileged_dim(),
+            "contact": ContactDRSample.privileged_dim(),
         }
         return sum(dims[name] for name in cfg.privileged_domains)
 
@@ -61,6 +64,7 @@ def sample_dr(cfg: DomainRandConfig, num_envs: int,
         robot=sample_robot_dr(cfg.robot, num_envs, rng),
         ball=sample_ball_dr(cfg.ball, num_envs, rng),
         terrain=sample_terrain_dr(cfg.terrain, num_envs, rng),
+        contact=sample_contact_dr(cfg.contact, num_envs, rng),
         _privileged_domains=tuple(cfg.privileged_domains),
     )
 

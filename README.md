@@ -2,42 +2,75 @@
 
 **Domain randomization for humanoid robot soccer.**
 
-A small, dependency-light (pure-NumPy) sim-to-real toolkit you can drop into
+[![CI](https://github.com/htwk-robots/pitchfork/actions/workflows/ci.yml/badge.svg)](https://github.com/htwk-robots/pitchfork/actions/workflows/ci.yml)
+![python](https://img.shields.io/badge/python-3.10%E2%80%933.13-blue)
+![license](https://img.shields.io/badge/license-MIT-green)
+
+A small, dependency-light (**pure-NumPy**) sim-to-real toolkit you can drop into
 any humanoid-soccer RL project so you don't have to re-implement domain
 randomization for every robot, skill, or simulator. Configure it once, sample
-once per scene build, and apply the values through whatever simulator you
-train in (Genesis, MuJoCo, Isaac, …).
+once per scene build, and apply the values through whatever simulator you train
+in — **Isaac Lab, MuJoCo, and Genesis** all work because Pitchfork imports no
+physics engine.
 
-It was extracted from the HTWK Robots RoboCup-HSL training stack and
-generalized into a reusable library.
+It was extracted from the HTWK Robots RoboCup-HSL training stack and generalized
+into a reusable library.
 
 ## Why
 
 Most DR code is welded to one env class and one robot. Pitchfork separates
 **what to randomize** (declarative config) from **how to apply it** (your
 simulator binding), and it covers the parts soccer projects usually skip —
-notably the **ball** (mass, friction, bounce, roll, drag, COM imbalance) and
-**latency** — not just the robot.
+notably the **ball** (mass, friction, bounce, roll, drag, COM imbalance),
+**perception** (the ball isn't always seen!), **actuator dynamics**, and
+**latency** — not just robot mass and friction.
 
 ## Install
 
 ```bash
 pip install -e .            # from this directory
-pip install -e .[dev]       # + pytest
+pip install -e .[dev]       # + pytest, pytest-cov, ruff
 ```
 
-Requires Python ≥ 3.10 and NumPy. No simulator dependency.
+Requires Python ≥ 3.10 and NumPy. **No simulator dependency.**
 
 ## Randomization domains
 
+Domains split by *when* they act:
+
+**Build-time** — sampled once per scene build via `sample_dr`:
+
 | Domain | Config | What it covers |
 |--------|--------|----------------|
-| **robot** | `RobotDRConfig` | PD-gain & motor-strength scaling, joint friction/damping, base/link mass, trunk COM jitter, encoder calibration offsets |
-| **ball** | `BallDRConfig` | mass, radius, sliding & rolling friction, restitution (bounce), linear/angular drag, COM imbalance, kickoff spawn jitter |
-| **terrain** | `TerrainDRConfig` | ground friction & restitution, field slope (via tilted gravity), gravity magnitude |
-| **push** | `PushConfig` | Poisson-timed base-frame impulse perturbations |
-| **latency** | `LatencyDRConfig` | per-env integer-step action/observation delay buffers |
-| **obs_noise** | `ObsNoiseConfig` | per-step Gaussian sensor noise + persistent per-env sensor bias (IMU/encoder drift) |
+| **robot** | `RobotDRConfig` | PD-gain & motor-strength scaling, joint friction/damping, base + **per-link** mass, **inertia**, trunk COM jitter, **payload**, encoder calibration offsets |
+| **ball** ⚽ | `BallDRConfig` | mass, radius, sliding & rolling friction, restitution (bounce), linear/angular drag, COM imbalance, kickoff spawn jitter |
+| **terrain** | `TerrainDRConfig` | ground **static & dynamic** friction, restitution, field slope (tilted gravity), gravity magnitude |
+| **contact** | `ContactDRConfig` | **foot↔ball** and **foot↔ground** friction + foot↔ball restitution (the contact *pairs* that decide a kick) |
+
+**Per-reset** — re-drawn each episode:
+
+| Domain | Config | What it covers |
+|--------|--------|----------------|
+| **init_state** | `InitialStateDRConfig` | reset joint pose, base orientation/height, base linear & angular velocity |
+
+**Per-step** — stateful processors you construct and call in the loop:
+
+| Domain | Class | What it covers |
+|--------|-------|----------------|
+| **push** | `PushScheduler` | Poisson-timed base-frame impulse perturbations |
+| **latency** | `DelayBuffer` | per-env integer-step action / observation delay |
+| **obs_noise** | `add_obs_noise`, `GyroDrift` | per-step Gaussian sensor noise + persistent per-env bias + **time-varying gyro drift** |
+| **actuator** | `ActuatorModel` | torque/velocity saturation, first-order response lag, backlash/deadband |
+| **perception** 👁️ | `PerceptionModel` | detection noise + bias, latency, **dropout / occlusion** (object "not seen") |
+| **obs_dropout** | `ObsDropout` | stale-frame / packet-loss on the whole observation |
+| **timing** | `ControlRateJitter` | jittered control timestep |
+
+**Meta** — ramp or adapt the ranges over training:
+
+| Tool | What it does |
+|------|--------------|
+| `curriculum.scaled(cfg, p)` | returns a config with every range/magnitude scaled by `p ∈ [0,1]` (0 → no DR, 1 → full) |
+| `curriculum.AutoDR` | online controller that widens/narrows ranges from a performance metric |
 
 ## Quick start
 
@@ -58,35 +91,61 @@ sim.set_ball_mass(dr.ball.mass)
 sim.set_ball_friction(dr.ball.friction)
 sim.set_ball_restitution(dr.ball.restitution)
 
-bias   = pf.sample_sensor_bias(cfg.obs_noise, num_envs, num_joints=22, rng=rng)
-pusher = pf.PushScheduler(cfg.push, num_envs, control_dt=0.02, rng=rng)
-delay  = pf.DelayBuffer(cfg.latency.obs, num_envs, feature_dim=86, rng=rng)
+bias    = pf.sample_sensor_bias(cfg.obs_noise, num_envs, num_joints=22, rng=rng)
+pusher  = pf.PushScheduler(cfg.push, num_envs, control_dt=0.02, rng=rng)
+act     = pf.ActuatorModel(cfg.actuator, num_envs, 22, control_dt=0.02, rng=rng)
+percept = pf.PerceptionModel(cfg.perception, num_envs, num_objects=8, rng=rng)
+delay   = pf.DelayBuffer(cfg.latency.obs, num_envs, feature_dim=86, rng=rng)
 
 # ── per control step ──────────────────────────────────────────────
-force, torque = pusher.step()
-sim.apply_base_wrench(force, torque)             # re-apply each substep in Genesis
+targets = act.process(policy_targets)            # actuator dynamics
+sim.apply_base_wrench(*pusher.step())            # base perturbation
 
 raw    = sim.read_sensors()
 noised = pf.add_obs_noise(cfg=cfg.obs_noise, rng=rng, bias=bias, **raw)
-obs    = build_obs(**noised)                     # your feature builder
-obs    = delay.push(obs)                          # stale view = latency
+ball_pos, ball_seen = percept.process(true_object_positions)   # vision pipeline
+obs    = build_obs(noised, ball_pos, ball_seen)
+obs    = delay.push(obs)                          # observation latency
 ```
 
-See [`examples/genesis_integration.py`](examples/genesis_integration.py) for a
-fully annotated, runnable sketch with the simulator calls stubbed.
+See [`examples/integration_walkthrough.py`](examples/integration_walkthrough.py)
+for a fully annotated, runnable sketch (simulator stubbed).
+
+## Simulator bindings
+
+Pitchfork is the single source of truth for *what* to randomize; you write a
+thin binding that pushes the sampled NumPy arrays into your engine. Reference
+adapters (lazy-import the engine; verify API names against your version):
+
+- [`examples/apply_mujoco.py`](examples/apply_mujoco.py) — `mjModel` field edits (per-model)
+- [`examples/apply_genesis.py`](examples/apply_genesis.py) — batched scene, `(N,…)` arrays map to envs
+- [`examples/apply_isaaclab.py`](examples/apply_isaaclab.py) — PhysX views, NumPy→torch at the boundary
+
+The same `DomainRandConfig` drives all three — randomize identically across
+MuJoCo eval and Genesis/Isaac Lab training.
 
 ## Teacher–student (privileged obs)
-
-For teacher–student sim-to-real, feed the ground-truth DR draw to the teacher:
 
 ```python
 teacher_input = np.concatenate([proprio_obs, dr.as_privileged_obs()], axis=1)
 priv_dim      = pf.DRSample.privileged_dim(cfg)   # know the width ahead of time
 ```
 
-Which domains go into the privileged vector (and their order) is controlled by
-`cfg.privileged_domains` (default `("robot", "ball", "terrain")`). The student
-then trains on proprio only.
+Which build-time domains go into the privileged vector (and their order) is set
+by `cfg.privileged_domains` (default `("robot", "ball", "terrain", "contact")`).
+The student then trains on proprio only.
+
+## Curriculum
+
+```python
+# Manual ramp over training progress p ∈ [0, 1]:
+dr = pf.sample_dr(pf.scaled(cfg, p), num_envs, rng)
+
+# Or adapt automatically from a success metric:
+adr = pf.AutoDR(cfg, raise_threshold=0.7, lower_threshold=0.4)
+adr.update(success_rate_ema)            # call each iteration
+dr  = pf.sample_dr(adr.config(), num_envs, rng)
+```
 
 ## Granular control
 
@@ -99,27 +158,32 @@ cfg.terrain.slope_range = (0.0, 0.0)      # disable one axis (degenerate range)
 cfg = pf.DomainRandConfig(enabled=False)  # master off — every domain disabled
 ```
 
-Disabled domains still return nominal samples (robot → 1.0/0.0, terrain →
-g=9.81, ball → mid-range physical constants), so the privileged-obs shape and
+Disabled domains still return nominal samples, so the privileged-obs shape and
 your simulator-binding code stay identical whether DR is on or off.
 
 ## Design notes
 
-- **Simulator-agnostic.** Pitchfork only produces NumPy arrays; it never
-  imports a physics engine. You own the (small) binding that pushes values in.
+- **Simulator-agnostic.** Pitchfork only produces NumPy arrays; it never imports
+  a physics engine. You own the (small) binding that pushes values in.
 - **Per-env vectorized.** Every sample is shaped `(num_envs, …)` for massively
   parallel training.
 - **Deterministic.** Pass your own `np.random.Generator`; nothing touches the
   global RNG.
-- **Noise at the source.** `add_obs_noise` perturbs raw sensor channels
-  (quat, velocities, joint state) *before* your feature builder, matching the
-  real sensor model rather than perturbing derived features.
+- **Noise at the source.** `add_obs_noise` perturbs raw sensor channels before
+  your feature builder, matching the real sensor model.
+- **Stateful processors reset cleanly.** Every per-step class has `reset(env_mask)`
+  for partial (per-env) episode resets.
 
-## Tests
+## Development
 
 ```bash
-pytest
+pip install -e .[dev]
+ruff check .        # lint
+pytest              # tests + coverage (95%+)
 ```
+
+CI runs lint + tests on Python 3.10–3.13 via both
+[GitHub Actions](.github/workflows/ci.yml) and [GitLab CI](.gitlab-ci.yml).
 
 ## License
 
