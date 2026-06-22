@@ -95,6 +95,11 @@ def test_genesis_adapter_logic_fake():
 
 
 def test_genesis_real_cpu_smoke():
+    # genesis imports torch at import time; guard it FIRST so a torch-less env
+    # SKIPS cleanly. importorskip("genesis") alone does not — genesis is
+    # installed, so its import proceeds until the internal `import torch` fails,
+    # and that ImportError propagates as a test failure, not a skip.
+    pytest.importorskip("torch")
     gs = pytest.importorskip("genesis")
     from pitchfork.adapters import genesis as gx
 

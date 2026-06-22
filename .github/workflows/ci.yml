@@ -46,6 +46,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip }
-      - run: python -m pip install --upgrade pip && pip install -e .[dev,genesis]
+      - run: |
+          python -m pip install --upgrade pip
+          # genesis-world imports torch at runtime but doesn't pull it (the torch
+          # build is CUDA-specific); install the CPU wheel so the real-scene test
+          # actually runs instead of skipping. The test also importorskips torch.
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e .[dev,genesis]
       - name: Test Genesis adapter (real headless CPU scene)
         run: pytest tests/test_adapters.py -k genesis --no-cov -v
